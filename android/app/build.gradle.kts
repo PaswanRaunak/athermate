@@ -16,8 +16,8 @@ android {
         applicationId = "io.ather.pro"
         minSdk = 26
         targetSdk = 34
-        versionCode = providers.gradleProperty("athrVersionCode").orNull?.toInt() ?: 36
-        versionName = providers.gradleProperty("athrVersionName").orNull ?: "1.6.0"
+        versionCode = providers.gradleProperty("athrVersionCode").orNull?.toInt() ?: 37
+        versionName = providers.gradleProperty("athrVersionName").orNull ?: "1.6.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Personal values stay out of the repo: set in local.properties (gitignored).
