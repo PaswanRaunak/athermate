@@ -45,6 +45,7 @@ class SecureSessionStore(context: Context) {
         val exp = session.expiresAtEpochSec ?: JwtExpiry.expiresAtEpochSec(session.token)
         prefs.edit()
             .putString(KEY_TOKEN, session.token)
+            .putString(KEY_REFRESH_TOKEN, session.refreshToken.orEmpty())
             .putString(KEY_VEHICLE_UUID, session.vehicleUuid)
             .putString(KEY_PHONE, session.phone)
             .putString(KEY_COUNTRY_CODE, session.countryCode)
@@ -75,16 +76,19 @@ class SecureSessionStore(context: Context) {
         val uuid = prefs.getString(KEY_VEHICLE_UUID, null)?.takeIf { it.isNotBlank() } ?: return null
         val expStored = prefs.getLong(KEY_EXPIRES_AT, -1L).takeIf { it > 0L }
             ?: JwtExpiry.expiresAtEpochSec(token)
+        val refreshToken = prefs.getString(KEY_REFRESH_TOKEN, null)?.takeIf { it.isNotBlank() }
         val session = AuthSession(
             token = token,
             vehicleUuid = uuid,
             phone = prefs.getString(KEY_PHONE, null),
             countryCode = prefs.getString(KEY_COUNTRY_CODE, "IN") ?: "IN",
             displayName = prefs.getString(KEY_DISPLAY_NAME, null),
-            expiresAtEpochSec = expStored
+            expiresAtEpochSec = expStored,
+            refreshToken = refreshToken
         )
-        return if (session.isExpired()) {
+        return if (session.isExpired() && refreshToken == null) {
             // Keep the discarded session visible so the login screen can say why.
+            // A refreshable session stays loaded — the ViewModel revives it via 6h71.
             _expiredSession.value = session
             prefs.edit().clear().apply()
             null
@@ -113,8 +117,9 @@ class SecureSessionStore(context: Context) {
                     vehicleUuid = uuid,
                     phone = root.getAsString("phone") ?: root.getAsString("contact_no"),
                     displayName = root.getAsString("display_name") ?: root.getAsString("displayName"),
-                    expiresAtEpochSec = JwtExpiry.expiresAtEpochSec(token)
-                ).takeIf { it.isComplete }
+                    expiresAtEpochSec = JwtExpiry.expiresAtEpochSec(token),
+                    refreshToken = root.getAsString("refresh_token") ?: root.getAsString("refreshToken")
+                ).takeIf { it.isComplete || it.canRefresh }
             }.getOrNull()
 
             if (imported != null) {
@@ -134,6 +139,7 @@ class SecureSessionStore(context: Context) {
         const val PREFS_NAME = "ather_secure_session"
         const val SEED_FILE_NAME = "ather_session.json"
         const val KEY_TOKEN = "token"
+        const val KEY_REFRESH_TOKEN = "refresh_token"
         const val KEY_VEHICLE_UUID = "vehicle_uuid"
         const val KEY_PHONE = "phone"
         const val KEY_COUNTRY_CODE = "country_code"

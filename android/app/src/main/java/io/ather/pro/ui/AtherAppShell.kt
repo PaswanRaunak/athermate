@@ -121,8 +121,16 @@ fun AtherAppShell(
                                 Text("Session expiring soon",
                                     style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    if (remainingSec < 3600L) "Your sign-in expires within the hour. After that, sign in again with an OTP to keep live data."
-                                    else "Your sign-in expires in about ${remainingSec / 3600L} h. After that, sign in again with an OTP to keep live data.",
+                                    when {
+                                        session.canRefresh && remainingSec < 3600L ->
+                                            "Your sign-in expires within the hour — AtherMate renews it automatically before that."
+                                        session.canRefresh ->
+                                            "Your sign-in expires in about ${remainingSec / 3600L} h — AtherMate renews it automatically before that."
+                                        remainingSec < 3600L ->
+                                            "Your sign-in expires within the hour. Paste a refresh token in sign-in's Advanced options so it can renew automatically."
+                                        else ->
+                                            "Your sign-in expires in about ${remainingSec / 3600L} h. Paste a refresh token in sign-in's Advanced options so it can renew automatically."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )

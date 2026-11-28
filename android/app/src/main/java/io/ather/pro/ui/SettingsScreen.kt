@@ -192,7 +192,24 @@ internal fun SettingsScreen(
                             Text("bearer — keep private", style = MaterialTheme.typography.labelSmall,
                                 color = colors.onSurfaceVariant)
                         }
-                        Text("Paste into “Session token” under Advanced options on the sign-in screen to restore access without an OTP. Copy again before it expires — signing out clears it from this phone.",
+                        // Refresh token: the long-lived credential. Pasting it into the
+                        // sign-in screen's Advanced options restores access without an OTP.
+                        session.refreshToken?.takeIf(String::isNotBlank)?.let { refreshToken ->
+                            var refreshCopied by remember { mutableStateOf(false) }
+                            LaunchedEffect(refreshCopied) {
+                                if (refreshCopied) { delay(2000); refreshCopied = false }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("AtherMate refresh token", refreshToken))
+                                    refreshCopied = true
+                                }) { Text(if (refreshCopied) "Copied ✓" else "Copy refresh token") }
+                                Text("renews your session — keep private", style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant)
+                            }
+                        }
+                        Text("Paste into “Session JWT or refresh token” under Advanced options on the sign-in screen to restore access without an OTP. The refresh token keeps renewing your session automatically. Signing out clears both from this phone.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                     Text("Your sign-in is stored on this phone and kept when updating AtherMate. When the session expires, sign in again with an OTP — there is no silent refresh.",

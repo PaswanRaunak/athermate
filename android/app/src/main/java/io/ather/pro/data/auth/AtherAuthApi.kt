@@ -95,7 +95,7 @@ class AtherAuthApi(
         countryCode: String,
         pkce: LoginPkce.Pair,
         whatsapp: Boolean,
-        callback: (Result<String>) -> Unit
+        callback: (Result<LoginResult>) -> Unit
     ) {
         val payload = JsonObject().apply {
             addProperty("email", "")
@@ -109,7 +109,35 @@ class AtherAuthApi(
         }
         postJsonV2(VERIFY_OTP_V2_URL, payload) { result ->
             callback(result.mapCatching { root ->
-                extractToken(root) ?: error("Login succeeded but token was missing")
+                val token = extractToken(root) ?: error("Login succeeded but token was missing")
+                LoginResult(token, extractRefreshToken(root))
+            })
+        }
+    }
+
+    /**
+     * Renew an access JWT from a refresh token — cerberus api/v2/req/6h71
+     * (heimdall token rotation). Unlike the OTP endpoints this one is NOT
+     * behind Firebase App Check: the server only checks the token itself.
+     * The response rotates: it carries a NEW refresh token that must be saved.
+     */
+    fun refreshSession(
+        refreshToken: String,
+        callback: (Result<LoginResult>) -> Unit
+    ) {
+        val payload = JsonObject().apply {
+            addProperty("grant_type", "refresh_token")
+            addProperty("refresh_token", refreshToken)
+            addProperty("client_id", REFRESH_CLIENT_ID)
+        }
+        postJson(REFRESH_URL, payload, token = null) { result ->
+            callback(result.mapCatching { root ->
+                if (root.text("error")?.equals("invalid_grant", ignoreCase = true) == true) {
+                    throw AuthExpiredException("This refresh token is no longer valid — sign in again.")
+                }
+                val token = extractToken(root)
+                    ?: error("Refresh was rejected: ${root.text("message") ?: "no token returned"}")
+                LoginResult(token, extractRefreshToken(root) ?: refreshToken)
             })
         }
     }
@@ -373,11 +401,19 @@ class AtherAuthApi(
     }
 
     private fun extractToken(root: JsonObject): String? {
-        root.text("token")?.let { return it }
+        root.text("token", "access_token")?.let { return it }
         root.get("token")?.takeIf { it.isJsonObject }?.asJsonObject?.text("token", "access_token")
             ?.let { return it }
         root.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.text("token", "access_token")
             ?.let { return it }
+        return null
+    }
+
+    /** Login/refresh responses carry the opaque refresh token for the 6h71 rotation grant. */
+    private fun extractRefreshToken(root: JsonObject): String? {
+        root.text("refreshToken", "refresh_token")?.let { return it }
+        root.get("data")?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.text("refreshToken", "refresh_token")?.let { return it }
         return null
     }
 
@@ -447,6 +483,12 @@ class AtherAuthApi(
         /** New (13.6.0) obfuscated login endpoints — App Check enforced. */
         private const val GENERATE_OTP_V2_URL = "https://cerberus.ather.io/api/v2/req/8h91"
         private const val VERIFY_OTP_V2_URL = "https://cerberus.ather.io/api/v2/req/8h71"
+        /**
+         * Refresh-token rotation (heimdall): exchanges a refresh token for a fresh
+         * access JWT + new refresh token. Verified live — NO Firebase App Check here.
+         */
+        private const val REFRESH_URL = "https://cerberus.ather.io/api/v2/req/6h71"
+        private const val REFRESH_CLIENT_ID = "ather-mobile-app"
         /** Set by the app when Firebase App Check is wired (google-services.json present). */
         @Volatile var appCheckTokenSource: (() -> String?)? = null
         private const val VERIFY_OTP_URL = "https://cerberus.ather.io/auth/v2/verify-login-otp"
@@ -460,3 +502,6 @@ class AtherAuthApi(
 
 class AuthExpiredException(message: String? = null) :
     IOException(message ?: "Session expired. Please sign in again.")
+
+/** Access token + the (possibly rotated) refresh token from a login or refresh call. */
+data class LoginResult(val token: String, val refreshToken: String?)

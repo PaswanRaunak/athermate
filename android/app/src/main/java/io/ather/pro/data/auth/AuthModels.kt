@@ -6,13 +6,18 @@ data class AuthSession(
     val phone: String? = null,
     val displayName: String? = null,
     val countryCode: String = "IN",
-    val expiresAtEpochSec: Long? = null
+    val expiresAtEpochSec: Long? = null,
+    /** Opaque cerberus refresh token — renewed via api/v2/req/6h71 without App Check. */
+    val refreshToken: String? = null
 ) {
     fun isExpired(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean {
         val exp = expiresAtEpochSec ?: JwtExpiry.expiresAtEpochSec(token) ?: return false
         // Treat as expired a minute early to avoid mid-request failures.
         return nowEpochSec >= (exp - 60L)
     }
+
+    val canRefresh: Boolean
+        get() = !refreshToken.isNullOrBlank()
 
     val isComplete: Boolean
         get() = token.isNotBlank() && vehicleUuid.isNotBlank() && !isExpired()
@@ -40,6 +45,8 @@ data class AuthUiState(
     val countryCode: String = "IN",
     val resendAvailableAtMillis: Long = 0L,
     val pendingToken: String? = null,
+    /** Refresh token captured with pendingToken — completed into the session at scooter select. */
+    val pendingRefreshToken: String? = null,
     /** PKCE pair for the V2 login protocol — challenge sent with the OTP request, verifier proven on verify. */
     val pkce: LoginPkce.Pair? = null,
     val scooters: List<DiscoveredScooter> = emptyList(),

@@ -57,6 +57,31 @@ integrity verdict cannot either — **the official app itself cannot log in fres
 on such devices** (its own plugin sends header-less when minting fails, and the
 server rejects with 1013).
 
+## BREAKTHROUGH: the refresh-token grant is NOT App-Check-gated (verified live)
+
+Heimdall — the official app's auth/rotation SDK — renews sessions through a
+separate endpoint that carries **no App Check**:
+
+- `POST https://cerberus.ather.io/api/v2/req/6h71` (heimdall `rotation/d.java`)
+- Body: `{"grant_type": "refresh_token", "refresh_token": "<rt>", "client_id": "ather-mobile-app"}`
+- Live probe without any App Check header: `401 {"message":"Invalid Refresh Token"}` —
+  a plain token check, not the `1013/1014` App Check wall.
+- Success (`heimdall/rotation/d.java` + `com.airbnb.lottie.compose.b` converter):
+  `{"access_token": "<new JWT>", "refresh_token": "<NEW rt>"}` — **the refresh
+  token rotates on every use** and the new one must be persisted.
+- `refresh_token` from any login response (`VerifyOTPResponse.refreshToken`,
+  `UserSession.refreshToken`) works here forever after.
+
+This is how the official app stays logged in between OTP logins — and it is
+AtherMate's reliable path in: capture a refresh token once (from any device
+where the official app can complete an OTP login), paste it into AtherMate's
+**Advanced options → Session JWT or refresh token** field, and the session
+renews itself automatically from then on — no OTP, no App Check, no Play
+integrity, ever again. AtherMate implements this via
+`AtherAuthApi.refreshSession` and auto-revives/expiry-proactive refreshes in
+`AuthViewModel` (revive on start, silent renewal under 48 h of remaining
+validity, and on runtime 401s via `repository.authenticationRequired`).
+
 ## Token extraction (the working path for fresh sign-in)
 
 The official app persists its session in **Jetpack DataStore**
@@ -74,12 +99,21 @@ adb shell su -c "cat /data/data/com.athermobileapp/files/datastore/*.preferences
 ```
 
 The `eyJ…` string is the access JWT. Paste it into AtherMate's
-**Sign-in trouble? Advanced options → Session token (JWT)** field — the vehicle
+**Sign-in trouble? Advanced options → Session JWT or refresh token** field — the vehicle
 is auto-discovered and the session completes (same token the app would have
-received from login).
+received from login). If the capture also contains the account's
+`refreshToken`, paste that instead (or both): the refresh token renews itself
+forever via the un-gated 6h71 grant, so it beats a bare JWT.
+
+Capturing the refresh token (any stock device where the official app can log
+in): run mitmproxy on a PC, proxy the phone's Wi-Fi traffic, install the CA
+from `mitm.it`, log in with number + OTP in the official app, and read the
+`refreshToken` field from the `…/api/v2/req/8h71` response body. Paste it into
+AtherMate — done for good (on any device, including custom ROMs).
 
 AtherMate's own existing seed path (`ather_session.json` via adb push, see
-`SecureSessionStore.importUntrackedSeedIfPresent`) also still works.
+`SecureSessionStore.importUntrackedSeedIfPresent`) also still works — it now
+accepts an optional `refresh_token` key as well.
 
 ## Emulator finding (13.6.0 on a Google-APIs Android 14 emulator)
 

@@ -254,9 +254,10 @@ private fun PhoneStep(
     ) {
         Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
             Text(
-                "Ather now requires Play-app verification for OTP sign-in, which independent apps " +
-                    "cannot pass. If you already have a session token (captured from your own device " +
-                    "with an HTTP inspector), paste it below to sign in without OTP.",
+                "Ather requires Play-app verification for fresh OTP sign-in, which independent apps " +
+                    "cannot pass. Paste a refresh token from a login capture below — it signs you in " +
+                    "and renews your session automatically forever after. A session JWT from a " +
+                    "logged-in device also works (paste either, or both together).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -265,8 +266,8 @@ private fun PhoneStep(
                 onValueChange = { token = it.trim() },
                 enabled = !isLoading,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Session token (JWT)") },
-                placeholder = { Text("eyJhbGciOi…", maxLines = 1) },
+                label = { Text("Session JWT or refresh token") },
+                placeholder = { Text("eyJhbGciOi… or refresh token", maxLines = 1) },
                 textStyle = MaterialTheme.typography.bodySmall,
                 singleLine = false,
                 maxLines = 4,
@@ -275,7 +276,7 @@ private fun PhoneStep(
             )
             io.ather.pro.ui.motion.FilledActionButton(
                 onClick = { keyboard?.hide(); onSignInWithToken(token) },
-                enabled = !isLoading && token.length > 40,
+                enabled = !isLoading && token.length > 20,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
             ) {
                 Text("Sign in with token")

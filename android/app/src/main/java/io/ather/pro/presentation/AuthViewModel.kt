@@ -42,11 +42,26 @@ class AuthViewModel(
                             errorMessage = null
                         )
                     }
+                    maybeProactiveRefresh(session)
+                } else if (session != null && session.canRefresh) {
+                    // Loaded from disk already expired but refreshable — renew via 6h71
+                    // (no App Check) instead of dumping the user at the login screen.
+                    ensureFreshSession()
                 } else if (session == null && _ui.value.step == AuthStep.READY) {
                     repository.clearCredentials()
                     _ui.update {
                         AuthUiState(step = AuthStep.PHONE, phone = it.phone, countryCode = it.countryCode)
                     }
+                }
+            }
+        }
+        // A mid-session 401 (repository.flags authenticationRequired) is renewed
+        // silently when a refresh token exists; only a dead refresh token drops
+        // the user at the login screen.
+        viewModelScope.launch {
+            repository.authenticationRequired.collect { reason ->
+                if (reason != null && sessionStore.current()?.canRefresh == true) {
+                    ensureFreshSession()
                 }
             }
         }
@@ -122,8 +137,8 @@ class AuthViewModel(
         _ui.update { it.copy(isLoading = true, errorMessage = null) }
         authApi.verifyOtpV2(phone, otp, state.countryCode, pkce, whatsapp = false) { result ->
             result.fold(
-                onSuccess = { token ->
-                    discoverScooters(token, phone)
+                onSuccess = { login ->
+                    discoverScooters(login.token, phone, login.refreshToken)
                 },
                 onFailure = { error ->
                     _ui.update {
@@ -138,20 +153,97 @@ class AuthViewModel(
     }
 
     /**
-     * Advanced sign-in: paste a cerberus session token captured from your own
-     * logged-in device. Ather now enforces Firebase App Check (Play Integrity)
-     * on fresh OTP logins, which third-party apps cannot satisfy — a pasted
-     * token from your own account is the working alternative.
+     * Advanced sign-in: paste a session token (JWT) and/or a refresh token
+     * captured from your own logged-in device. A refresh token alone is enough —
+     * it is exchanged for a fresh JWT via cerberus 6h71, which is not behind
+     * Firebase App Check, and then keeps renewing the session automatically.
      */
-    fun signInWithToken(token: String) {
-        val trimmed = token.trim()
+    fun signInWithToken(paste: String) {
         if (_ui.value.isLoading) return
-        if (trimmed.length < 40 || !trimmed.contains('.')) {
-            _ui.update { it.copy(errorMessage = "That does not look like a session token — paste the full JWT (three dot-separated parts)") }
-            return
+        val parts = paste.trim().split(Regex("[\\s,;]+")).filter { it.isNotBlank() }
+        val jwt = parts.firstOrNull { it.count { ch -> ch == '.' } == 2 && it.length > 40 }
+        val refresh = parts.firstOrNull { it != jwt }
+        when {
+            jwt != null -> {
+                _ui.update { it.copy(isLoading = true, errorMessage = null) }
+                discoverScooters(jwt, "", refresh)
+            }
+            refresh != null -> {
+                _ui.update { it.copy(isLoading = true, errorMessage = null) }
+                authApi.refreshSession(refresh) { result ->
+                    result.fold(
+                        onSuccess = { login ->
+                            discoverScooters(login.token, "", login.refreshToken)
+                        },
+                        onFailure = { error ->
+                            _ui.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = explainAuthError(
+                                        error.message ?: "Refresh token was rejected"
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+            else -> {
+                _ui.update {
+                    it.copy(errorMessage = "Paste the session JWT (three dot-separated parts) or the refresh token from your login capture")
+                }
+            }
         }
+    }
+
+    private var refreshInFlight = false
+
+    /**
+     * Renew the access JWT from the stored refresh token (cerberus 6h71, no App
+     * Check). Success re-saves the session — the collector above re-enters READY
+     * with the new token and the rotated refresh token.
+     */
+    fun ensureFreshSession() {
+        if (refreshInFlight) return
+        val session = sessionStore.current() ?: return
+        val refreshToken = session.refreshToken?.takeIf { it.isNotBlank() } ?: return
+        refreshInFlight = true
         _ui.update { it.copy(isLoading = true, errorMessage = null) }
-        discoverScooters(trimmed, "")
+        authApi.refreshSession(refreshToken) { result ->
+            refreshInFlight = false
+            result.fold(
+                onSuccess = { login ->
+                    sessionStore.save(
+                        session.copy(
+                            token = login.token,
+                            refreshToken = login.refreshToken,
+                            expiresAtEpochSec = JwtExpiry.expiresAtEpochSec(login.token)
+                        )
+                    )
+                },
+                onFailure = { error ->
+                    // Refresh token dead — the only honest way out is a fresh sign-in.
+                    repository.clearCredentials()
+                    sessionStore.clear()
+                    _ui.update {
+                        AuthUiState(
+                            step = AuthStep.PHONE,
+                            phone = session.phone.orEmpty(),
+                            countryCode = session.countryCode,
+                            errorMessage = "Session expired and could not be renewed (${error.message}). Sign in again with OTP, or paste a fresh refresh token."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /** Silent renewal when the access JWT is close to expiry, before it interrupts a ride. */
+    private fun maybeProactiveRefresh(session: AuthSession) {
+        if (!session.canRefresh || refreshInFlight) return
+        val exp = session.expiresAtEpochSec ?: return
+        val remainingSec = exp - System.currentTimeMillis() / 1000L
+        if (remainingSec < 48L * 3600L) ensureFreshSession()
     }
 
     /** Translate server gates into honest, actionable guidance. */
@@ -160,22 +252,23 @@ class AuthViewModel(
         if (raw.contains("[appcheck:missing]") || raw.contains("[appcheck:invalid]") ||
             raw.contains("Outdated App version", ignoreCase = true)) {
             return "Ather requires the official app (Google Play verification) for fresh OTP logins — " +
-                "independent apps cannot pass that check. Sessions already signed in keep working. " +
-                "To sign in fresh, copy a session token from a logged-in device (Settings → Copy token, " +
-                "or the official app — see docs/AUTH-MIGRATION.md) and use the token field below."
+                "independent apps cannot pass that check. The reliable way in: paste a refresh " +
+                "token from a login capture in Advanced options below — it signs you in and " +
+                "renews itself automatically from then on (no OTP needed ever again). " +
+                "A session JWT from a logged-in device also works. See docs/AUTH-MIGRATION.md."
         }
         return raw
     }
 
     fun selectScooter(scooter: DiscoveredScooter) {
         val token = _ui.value.pendingToken ?: return
-        completeSession(token, scooter, _ui.value.phone)
+        completeSession(token, scooter, _ui.value.phone, _ui.value.pendingRefreshToken)
     }
 
     fun retryScooters() {
         val token = _ui.value.pendingToken ?: return
         _ui.update { it.copy(isLoading = true, errorMessage = null) }
-        discoverScooters(token, _ui.value.phone)
+        discoverScooters(token, _ui.value.phone, _ui.value.pendingRefreshToken)
     }
 
     fun backToPhone() {
@@ -197,19 +290,20 @@ class AuthViewModel(
         _ui.value = AuthUiState()
     }
 
-    private fun discoverScooters(token: String, phone: String) {
+    private fun discoverScooters(token: String, phone: String, refreshToken: String? = null) {
         authApi.fetchScooters(token) { result ->
             result.fold(
                 onSuccess = { scooters ->
                     // Scooter details already surface in the app after sign-in, so no
                     // chooser: the first linked scooter completes the session directly.
                     if (scooters.isNotEmpty()) {
-                        completeSession(token, scooters.first(), phone)
+                        completeSession(token, scooters.first(), phone, refreshToken)
                     } else {
                         _ui.update {
                             it.copy(
                                 step = AuthStep.SCOOTER_SELECT,
                                 pendingToken = token,
+                                pendingRefreshToken = refreshToken,
                                 scooters = emptyList(),
                                 isLoading = false,
                                 errorMessage = "No scooters linked on this account yet."
@@ -233,6 +327,7 @@ class AuthViewModel(
                             it.copy(
                                 step = AuthStep.SCOOTER_SELECT,
                                 pendingToken = token,
+                                pendingRefreshToken = refreshToken,
                                 scooters = emptyList(),
                                 isLoading = false,
                                 errorMessage = error.message
@@ -245,14 +340,20 @@ class AuthViewModel(
         }
     }
 
-    private fun completeSession(token: String, scooter: DiscoveredScooter, phone: String) {
+    private fun completeSession(
+        token: String,
+        scooter: DiscoveredScooter,
+        phone: String,
+        refreshToken: String?
+    ) {
         val session = AuthSession(
             token = token,
             vehicleUuid = scooter.uuid,
             phone = phone,
             countryCode = _ui.value.countryCode,
             displayName = scooter.displayName,
-            expiresAtEpochSec = JwtExpiry.expiresAtEpochSec(token)
+            expiresAtEpochSec = JwtExpiry.expiresAtEpochSec(token),
+            refreshToken = refreshToken
         )
         sessionStore.save(session)
         repository.applyCredentials(session.token, session.vehicleUuid)
@@ -262,7 +363,8 @@ class AuthViewModel(
                 session = session,
                 isLoading = false,
                 errorMessage = null,
-                pendingToken = null
+                pendingToken = null,
+                pendingRefreshToken = null
             )
         }
     }
